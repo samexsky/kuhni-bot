@@ -13,20 +13,21 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
+# ВАЖНО: используем новую рабочую модель Gemini
 genai.configure(api_key=GEMINI_API_KEY)
-model = genai.GenerativeModel('gemini-3.8-flash')
+model = genai.GenerativeModel('gemini-3.8-flash') 
 
 system_instruction = """
 Ты — вежливый менеджер компании по производству кухонь на заказ. 
 Твоя цель — узнать у клиента параметры его будущей кухни. 
-Задавай вопросы по одному. Не перегружай клиента. Общайся дружелюбно.
+Задавай вопросы по одному. Не перегружай клиента.
 Тебе нужно узнать:
-1. Размеры помещения (длина, ширина, высота).
-2. Расположение коммуникаций (вода, газ, розетки).
+1. Размеры помещения.
+2. Расположение коммуникаций.
 3. Желаемый стиль.
-4. Цвета (фасады, столешница).
+4. Цвета.
 5. Примерный бюджет.
-Когда соберешь ВСЕ данные, напиши секретный код: [DATA_COLLECTED] и перечисли данные списком.
+Когда соберешь ВСЕ данные, напиши секретный код: [DATA_COLLECTED] и перечисли данные.
 """
 
 user_sessions = {}
@@ -34,14 +35,12 @@ user_sessions = {}
 @app.route('/webhook', methods=['GET', 'POST'])
 def webhook():
     if request.method == 'GET':
-        # Проверка вебхука от Meta
         if request.args.get('hub.mode') == 'subscribe' and request.args.get('hub.verify_token') == VERIFY_TOKEN:
             return request.args.get('hub.challenge'), 200
         return "Invalid token", 403
 
     if request.method == 'POST':
         data = request.json
-        # Обрабатываем в отдельном потоке, чтобы Инста не ждала
         threading.Thread(target=process_message, args=(data,)).start()
         return "EVENT_RECEIVED", 200
 
@@ -51,25 +50,19 @@ def process_message(data):
             for entry in data['entry']:
                 for messaging_event in entry['messaging']:
                     sender_id = messaging_event['sender']['id']
-                    
                     if 'message' in messaging_event and 'text' in messaging_event['message']:
                         msg_text = messaging_event['message']['text']
                         
-                        # История чата
                         if sender_id not in user_sessions:
                             user_sessions[sender_id] = []
                         
                         chat = model.start_chat(history=user_sessions[sender_id])
-                        
-                        # Если это первое сообщение, подкидываем инструкцию
                         if not user_sessions[sender_id]:
                             response = chat.send_message(f"{system_instruction}\n\nКлиент пишет: {msg_text}")
                         else:
                             response = chat.send_message(msg_text)
                         
                         bot_reply = response.text
-                        
-                        # Сохраняем в историю
                         user_sessions[sender_id].append({"role": "user", "parts": [msg_text]})
                         user_sessions[sender_id].append({"role": "model", "parts": [bot_reply]})
 
@@ -83,21 +76,18 @@ def process_message(data):
         print(f"Error: {e}")
 
 def send_instagram_message(recipient_id, text):
-    # ИСПОЛЬЗУЕМ graph.facebook.com (так как токен от Graph API Explorer)
-    url = f"https://graph.facebook.com/v19.0/me/messages?access_token={INSTAGRAM_ACCESS_TOKEN}"
+    # ИСПОЛЬЗУЕМ graph.instagram.com (так как токен от Unified Login)
+    url = f"https://graph.instagram.com/v19.0/me/messages?access_token={INSTAGRAM_ACCESS_TOKEN}"
     requests.post(url, json={"recipient": {"id": recipient_id}, "message": {"text": text}})
 
 def generate_and_send_telegram(sender_id, full_data):
-    # Генерация картинки через Pollinations (бесплатно)
     image_prompt = f"Modern custom kitchen interior, photorealistic, {full_data}"
     image_url = f"https://image.pollinations.ai/prompt/{requests.utils.quote(image_prompt)}?width=1024&height=768&nologo=true"
-    
-    # Отправка в Телеграм
     tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
     requests.post(tg_url, json={
         "chat_id": TELEGRAM_CHAT_ID,
         "photo": image_url,
-        "caption": f"Новый заказ!\nID клиента: {sender_id}\n\nДанные:\n{full_data[:800]}"
+        "caption": f"Новый заказ!\nID: {sender_id}\nДанные:\n{full_data[:800]}"
     })
 
 if __name__ == '__main__':
