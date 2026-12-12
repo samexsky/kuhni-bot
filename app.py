@@ -33,7 +33,7 @@ def call_openrouter(prompt_text):
         "Content-Type": "application/json"
     }
     payload = {
-        "model": "meta-llama/llama-3.3-70b-instruct:free",
+        "model": "google/gemini-2.0-flash-lite-preview-02-05:free",
         "messages": [
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": prompt_text}
