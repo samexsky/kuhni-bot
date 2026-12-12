@@ -33,7 +33,8 @@ def call_gemini(prompt_text):
         "contents": [{"parts": [{"text": prompt_text}]}]
     }
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=30)
+        # Уменьшен таймаут до 5 секунд, чтобы не вешать сервер
+        response = requests.post(url, headers=headers, json=payload, timeout=5)
         if response.status_code == 200:
             data = response.json()
             return data['candidates'][0]['content']['parts'][0]['text']
@@ -63,7 +64,7 @@ def process_message(sender_id, msg_text):
     print(f"--> GEMINI REPLIED: {bot_reply}")
 
     if not bot_reply:
-        bot_reply = "Извините, у меня проблемы со связью. Повторите пожалуйста."
+        bot_reply = "Извините, у меня проблем со связью. Повторите пожалуйста."
 
     user_sessions[sender_id].append({"role": "user", "parts": [msg_text]})
     user_sessions[sender_id].append({"role": "model", "parts": [bot_reply]})
