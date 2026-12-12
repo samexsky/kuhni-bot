@@ -14,11 +14,15 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-# ID БИЗНЕС-АККАУНТА vm.kuhni (нужен для опроса)
+# ID БИЗНЕС-АККАУНТА vm.kuhni (для опроса)
 IG_USER_ID = "17841441640722122" 
 
+# --- ПРОВЕРКА КЛЮЧА ПРИ СТАРТЕ ---
+print(f"--- STARTING BOT ---")
+print(f"KEY CHECK: {str(GEMINI_API_KEY)[:5]}...")
+print(f"TOKEN CHECK: {str(INSTAGRAM_ACCESS_TOKEN)[:5]}...")
+
 genai.configure(api_key=GEMINI_API_KEY)
-print(f"KEY CHECK: {GEMINI_API_KEY[:5]}...")
 model = genai.GenerativeModel('gemini-3.8-flash')
 
 system_instruction = """
@@ -32,9 +36,12 @@ system_instruction = """
 user_sessions = {}
 last_message_id = None
 
-# --- 1. ОБРАБОТКА СООБЩЕНИЯ (ОБЩАЯ ДЛЯ ВЕБХУКА И ОПРОСА) ---
+# --- 1. ОБРАБОТКА СООБЩЕНИЯ (С ЛОГАМИ) ---
 def process_message(sender_id, msg_text):
-    if not msg_text or not sender_id: return
+    print(f"--> PROCESSING MSG: {msg_text} from {sender_id}")
+    if not msg_text or not sender_id: 
+        print("--> ERROR: No text or sender_id")
+        return
     try:
         if sender_id not in user_sessions:
             user_sessions[sender_id] = []
@@ -46,6 +53,8 @@ def process_message(sender_id, msg_text):
             response = chat.send_message(msg_text)
         
         bot_reply = response.text
+        print(f"--> GEMINI REPLIED: {bot_reply}")
+        
         user_sessions[sender_id].append({"role": "user", "parts": [msg_text]})
         user_sessions[sender_id].append({"role": "model", "parts": [bot_reply]})
 
@@ -56,16 +65,19 @@ def process_message(sender_id, msg_text):
         else:
             send_instagram_message(sender_id, bot_reply)
     except Exception as e:
-        print(f"Process error: {e}")
+        print(f"--> CRITICAL ERROR: {e}")
 
-# --- 2. ОТПРАВКА В ИНСТУ (С ЛОГАМИ ОШИБОК) ---
+# --- 2. ОТПРАВКА В ИНСТУ (С ЛОГАМИ ОТВЕТА) ---
 def send_instagram_message(recipient_id, text):
+    print(f"--> TRYING TO SEND TO {recipient_id}")
     url = f"https://graph.instagram.com/v19.0/me/messages?access_token={INSTAGRAM_ACCESS_TOKEN}"
-    response = requests.post(url, json={"recipient": {"id": recipient_id}, "message": {"text": text}})
-    # Выводим ответ в логи, чтобы видеть ошибку
-    print(f"Instagram response: {response.status_code} - {response.text}")
+    try:
+        response = requests.post(url, json={"recipient": {"id": recipient_id}, "message": {"text": text}})
+        print(f"--> INSTAGRAM RESPONSE: {response.status_code} - {response.text}")
+    except Exception as e:
+        print(f"--> SEND ERROR: {e}")
 
-# --- 3. ВЕБХУК (ЕСЛИ META СОИЗВОЛИТ ПРИСЛАТЬ) ---
+# --- 3. ВЕБХУК ---
 @app.route('/webhook', methods=['GET', 'POST'])
 def webhook():
     if request.method == 'GET':
@@ -90,7 +102,7 @@ def process_webhook_data(data):
     except Exception as e:
         print(f"Webhook error: {e}")
 
-# --- 4. ОПРОС (POLLING) НА СЛУЧАЙ, ЕСЛИ ВЕБХУК МОЛЧИТ ---
+# --- 4. ОПРОС (POLLING) ---
 def check_messages():
     global last_message_id
     while True:
@@ -103,25 +115,29 @@ def check_messages():
                     if 'messages' in conv and 'data' in conv['messages']:
                         for msg in conv['messages']['data']:
                             msg_id = msg['id']
-                            # Если новое и не от бота
                             if msg_id != last_message_id and msg.get('from', {}).get('id') != IG_USER_ID:
                                 last_message_id = msg_id
                                 print(f"POLLING FOUND: {msg}")
                                 process_message(msg.get('from', {}).get('id'), msg.get('message'))
         except Exception as e:
-            pass # Молчим, если сервер спит
-        time.sleep(10) # Проверяем раз в 10 секунд
+            pass
+        time.sleep(10)
 
 # --- 5. ОТПРАВКА В ТЕЛЕГРАМ ---
 def generate_and_send_telegram(sender_id, full_data):
+    print(f"--> GENERATING IMAGE AND SENDING TG")
     image_prompt = f"Modern custom kitchen interior, photorealistic, {full_data}"
     image_url = f"https://image.pollinations.ai/prompt/{requests.utils.quote(image_prompt)}?width=1024&height=768&nologo=true"
     tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
-    requests.post(tg_url, json={
-        "chat_id": TELEGRAM_CHAT_ID,
-        "photo": image_url,
-        "caption": f"Новый заказ!\nID клиента: {sender_id}\n\nДанные:\n{full_data[:800]}"
-    })
+    try:
+        tg_resp = requests.post(tg_url, json={
+            "chat_id": TELEGRAM_CHAT_ID,
+            "photo": image_url,
+            "caption": f"Новый заказ!\nID клиента: {sender_id}\n\nДанные:\n{full_data[:800]}"
+        })
+        print(f"--> TG RESPONSE: {tg_resp.status_code}")
+    except Exception as e:
+        print(f"--> TG ERROR: {e}")
 
 # Запускаем опрос в фоне
 threading.Thread(target=check_messages, daemon=True).start()
