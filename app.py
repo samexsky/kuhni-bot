@@ -9,7 +9,7 @@ app = Flask(__name__)
 # --- КЛЮЧИ ---
 VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "kuhni_bot_2026")
 INSTAGRAM_ACCESS_TOKEN = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
@@ -26,23 +26,30 @@ system_instruction = """
 user_sessions = {}
 last_message_id = None
 
-def call_gemini(prompt_text):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
-    headers = {'Content-Type': 'application/json'}
+def call_openrouter(prompt_text):
+    url = "https://openrouter.ai/api/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json"
+    }
     payload = {
-        "contents": [{"parts": [{"text": prompt_text}]}]
+        "model": "meta-llama/llama-3.3-70b-instruct:free",
+        "messages": [
+            {"role": "system", "content": system_instruction},
+            {"role": "user", "content": prompt_text}
+        ],
+        "temperature": 0.7
     }
     try:
-        # Уменьшен таймаут до 5 секунд, чтобы не вешать сервер
-        response = requests.post(url, headers=headers, json=payload, timeout=5)
+        response = requests.post(url, headers=headers, json=payload, timeout=20)
         if response.status_code == 200:
             data = response.json()
-            return data['candidates'][0]['content']['parts'][0]['text']
+            return data['choices'][0]['message']['content']
         else:
-            print(f"--> GEMINI ERROR: {response.status_code} - {response.text}")
+            print(f"--> OPENROUTER ERROR: {response.status_code} - {response.text}")
             return None
     except Exception as e:
-        print(f"--> GEMINI EXCEPTION: {e}")
+        print(f"--> OPENROUTER EXCEPTION: {e}")
         return None
 
 def process_message(sender_id, msg_text):
@@ -52,16 +59,15 @@ def process_message(sender_id, msg_text):
     if sender_id not in user_sessions:
         user_sessions[sender_id] = []
 
-    # Собираем историю в один промпт
     history = ""
     for msg in user_sessions[sender_id]:
         role = "Клиент" if msg['role'] == "user" else "Менеджер"
         history += f"{role}: {msg['parts'][0]}\n"
     
-    full_prompt = f"{system_instruction}\n\nИстория диалога:\n{history}\nКлиент: {msg_text}\nМенеджер:"
+    full_prompt = f"История диалога:\n{history}\nКлиент: {msg_text}\nМенеджер:"
 
-    bot_reply = call_gemini(full_prompt)
-    print(f"--> GEMINI REPLIED: {bot_reply}")
+    bot_reply = call_openrouter(full_prompt)
+    print(f"--> OPENROUTER REPLIED: {bot_reply}")
 
     if not bot_reply:
         bot_reply = "Извините, у меня проблем со связью. Повторите пожалуйста."
@@ -124,7 +130,7 @@ def check_messages():
                                 last_message_id = msg_id
                                 print(f"POLLING FOUND: {msg}")
                                 process_message(msg.get('from', {}).get('id'), msg.get('message'))
-        except Exception as e:
+        except Exception:
             pass
         time.sleep(10)
 
@@ -147,7 +153,7 @@ threading.Thread(target=check_messages, daemon=True).start()
 
 @app.route('/')
 def home():
-    return "Bot is running (direct API mode)"
+    return "Bot is running (OpenRouter mode)"
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
