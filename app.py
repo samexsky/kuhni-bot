@@ -47,7 +47,6 @@ def webhook():
 
 def process_message(data):
     try:
-        # Instagram API присылает объект "instagram"
         if data.get('object') == 'instagram':
             for entry in data['entry']:
                 for messaging_event in entry['messaging']:
@@ -84,8 +83,8 @@ def process_message(data):
         print(f"Error: {e}")
 
 def send_instagram_message(recipient_id, text):
-    # ИЗМЕНЕНО: Теперь используем graph.instagram.com для нового API
-    url = f"https://graph.instagram.com/v19.0/me/messages?access_token={INSTAGRAM_ACCESS_TOKEN}"
+    # ИСПОЛЬЗУЕМ graph.facebook.com (так как токен от Graph API Explorer)
+    url = f"https://graph.facebook.com/v19.0/me/messages?access_token={INSTAGRAM_ACCESS_TOKEN}"
     requests.post(url, json={"recipient": {"id": recipient_id}, "message": {"text": text}})
 
 def generate_and_send_telegram(sender_id, full_data):
