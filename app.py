@@ -3,35 +3,68 @@ import requests
 import google.generativeai as genai
 from flask import Flask, request
 import threading
+import time
 
 app = Flask(__name__)
 
-# --- КЛЮЧИ БЕРУТСЯ ИЗ ПЕРЕМЕННЫХ ОКРУЖЕНИЯ RENDER ---
+# --- КЛЮЧИ ---
 VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "kuhni_bot_2026")
 INSTAGRAM_ACCESS_TOKEN = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-# ВАЖНО: используем новую рабочую модель Gemini
+# ID БИЗНЕС-АККАУНТА vm.kuhni (нужен для опроса)
+IG_USER_ID = "17841441640722122" 
+
 genai.configure(api_key=GEMINI_API_KEY)
-model = genai.GenerativeModel('gemini-3.8-flash') 
+model = genai.GenerativeModel('gemini-3.8-flash')
 
 system_instruction = """
 Ты — вежливый менеджер компании по производству кухонь на заказ. 
 Твоя цель — узнать у клиента параметры его будущей кухни. 
 Задавай вопросы по одному. Не перегружай клиента.
-Тебе нужно узнать:
-1. Размеры помещения.
-2. Расположение коммуникаций.
-3. Желаемый стиль.
-4. Цвета.
-5. Примерный бюджет.
+Тебе нужно узнать: 1. Размеры. 2. Коммуникации. 3. Стиль. 4. Цвета. 5. Бюджет.
 Когда соберешь ВСЕ данные, напиши секретный код: [DATA_COLLECTED] и перечисли данные.
 """
 
 user_sessions = {}
+last_message_id = None
 
+# --- 1. ОБРАБОТКА СООБЩЕНИЯ (ОБЩАЯ ДЛЯ ВЕБХУКА И ОПРОСА) ---
+def process_message(sender_id, msg_text):
+    if not msg_text or not sender_id: return
+    try:
+        if sender_id not in user_sessions:
+            user_sessions[sender_id] = []
+        
+        chat = model.start_chat(history=user_sessions[sender_id])
+        if not user_sessions[sender_id]:
+            response = chat.send_message(f"{system_instruction}\n\nКлиент пишет: {msg_text}")
+        else:
+            response = chat.send_message(msg_text)
+        
+        bot_reply = response.text
+        user_sessions[sender_id].append({"role": "user", "parts": [msg_text]})
+        user_sessions[sender_id].append({"role": "model", "parts": [bot_reply]})
+
+        if "[DATA_COLLECTED]" in bot_reply:
+            clean_reply = bot_reply.replace("[DATA_COLLECTED]", "").strip()
+            send_instagram_message(sender_id, clean_reply + "\n\nСекунду, готовлю примерный вид...")
+            generate_and_send_telegram(sender_id, bot_reply)
+        else:
+            send_instagram_message(sender_id, bot_reply)
+    except Exception as e:
+        print(f"Process error: {e}")
+
+# --- 2. ОТПРАВКА В ИНСТУ (С ЛОГАМИ ОШИБОК) ---
+def send_instagram_message(recipient_id, text):
+    url = f"https://graph.instagram.com/v19.0/me/messages?access_token={INSTAGRAM_ACCESS_TOKEN}"
+    response = requests.post(url, json={"recipient": {"id": recipient_id}, "message": {"text": text}})
+    # Выводим ответ в логи, чтобы видеть ошибку
+    print(f"Instagram response: {response.status_code} - {response.text}")
+
+# --- 3. ВЕБХУК (ЕСЛИ META СОИЗВОЛИТ ПРИСЛАТЬ) ---
 @app.route('/webhook', methods=['GET', 'POST'])
 def webhook():
     if request.method == 'GET':
@@ -41,45 +74,44 @@ def webhook():
 
     if request.method == 'POST':
         data = request.json
-        threading.Thread(target=process_message, args=(data,)).start()
+        print(f"WEBHOOK RECEIVED: {data}")
+        threading.Thread(target=process_webhook_data, args=(data,)).start()
         return "EVENT_RECEIVED", 200
 
-def process_message(data):
+def process_webhook_data(data):
     try:
         if data.get('object') == 'instagram':
             for entry in data['entry']:
                 for messaging_event in entry['messaging']:
                     sender_id = messaging_event['sender']['id']
                     if 'message' in messaging_event and 'text' in messaging_event['message']:
-                        msg_text = messaging_event['message']['text']
-                        
-                        if sender_id not in user_sessions:
-                            user_sessions[sender_id] = []
-                        
-                        chat = model.start_chat(history=user_sessions[sender_id])
-                        if not user_sessions[sender_id]:
-                            response = chat.send_message(f"{system_instruction}\n\nКлиент пишет: {msg_text}")
-                        else:
-                            response = chat.send_message(msg_text)
-                        
-                        bot_reply = response.text
-                        user_sessions[sender_id].append({"role": "user", "parts": [msg_text]})
-                        user_sessions[sender_id].append({"role": "model", "parts": [bot_reply]})
-
-                        if "[DATA_COLLECTED]" in bot_reply:
-                            clean_reply = bot_reply.replace("[DATA_COLLECTED]", "").strip()
-                            send_instagram_message(sender_id, clean_reply + "\n\nСекунду, готовлю примерный вид...")
-                            generate_and_send_telegram(sender_id, bot_reply)
-                        else:
-                            send_instagram_message(sender_id, bot_reply)
+                        process_message(sender_id, messaging_event['message']['text'])
     except Exception as e:
-        print(f"Error: {e}")
+        print(f"Webhook error: {e}")
 
-def send_instagram_message(recipient_id, text):
-    # ИСПОЛЬЗУЕМ graph.instagram.com (так как токен от Unified Login)
-    url = f"https://graph.instagram.com/v19.0/me/messages?access_token={INSTAGRAM_ACCESS_TOKEN}"
-    requests.post(url, json={"recipient": {"id": recipient_id}, "message": {"text": text}})
+# --- 4. ОПРОС (POLLING) НА СЛУЧАЙ, ЕСЛИ ВЕБХУК МОЛЧИТ ---
+def check_messages():
+    global last_message_id
+    while True:
+        try:
+            url = f"https://graph.instagram.com/v19.0/me/conversations?access_token={INSTAGRAM_ACCESS_TOKEN}&fields=messages{{id,message,from}}&limit=1"
+            response = requests.get(url).json()
+            
+            if 'data' in response and response['data']:
+                for conv in response['data']:
+                    if 'messages' in conv and 'data' in conv['messages']:
+                        for msg in conv['messages']['data']:
+                            msg_id = msg['id']
+                            # Если новое и не от бота
+                            if msg_id != last_message_id and msg.get('from', {}).get('id') != IG_USER_ID:
+                                last_message_id = msg_id
+                                print(f"POLLING FOUND: {msg}")
+                                process_message(msg.get('from', {}).get('id'), msg.get('message'))
+        except Exception as e:
+            pass # Молчим, если сервер спит
+        time.sleep(10) # Проверяем раз в 10 секунд
 
+# --- 5. ОТПРАВКА В ТЕЛЕГРАМ ---
 def generate_and_send_telegram(sender_id, full_data):
     image_prompt = f"Modern custom kitchen interior, photorealistic, {full_data}"
     image_url = f"https://image.pollinations.ai/prompt/{requests.utils.quote(image_prompt)}?width=1024&height=768&nologo=true"
@@ -87,8 +119,15 @@ def generate_and_send_telegram(sender_id, full_data):
     requests.post(tg_url, json={
         "chat_id": TELEGRAM_CHAT_ID,
         "photo": image_url,
-        "caption": f"Новый заказ!\nID: {sender_id}\nДанные:\n{full_data[:800]}"
+        "caption": f"Новый заказ!\nID клиента: {sender_id}\n\nДанные:\n{full_data[:800]}"
     })
+
+# Запускаем опрос в фоне
+threading.Thread(target=check_messages, daemon=True).start()
+
+@app.route('/')
+def home():
+    return "Bot is running (hybrid mode)"
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
