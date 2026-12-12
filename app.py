@@ -18,6 +18,7 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 IG_USER_ID = "17841441640722122" 
 
 genai.configure(api_key=GEMINI_API_KEY)
+print(f"KEY CHECK: {GEMINI_API_KEY[:5]}...")
 model = genai.GenerativeModel('gemini-3.8-flash')
 
 system_instruction = """
