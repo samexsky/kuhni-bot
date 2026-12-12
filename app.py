@@ -9,7 +9,6 @@ app = Flask(__name__)
 # --- КЛЮЧИ ---
 VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "kuhni_bot_2026")
 INSTAGRAM_ACCESS_TOKEN = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "")
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
@@ -26,30 +25,24 @@ system_instruction = """
 user_sessions = {}
 last_message_id = None
 
-def call_openrouter(prompt_text):
-    url = "https://openrouter.ai/api/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json"
-    }
+def call_pollinations(prompt_text):
+    url = "https://text.pollinations.ai/"
     payload = {
-        "model": "google/gemini-2.0-flash-lite-preview-02-05:free",
         "messages": [
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": prompt_text}
         ],
-        "temperature": 0.7
+        "model": "openai"
     }
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=20)
+        response = requests.post(url, json=payload, timeout=10)
         if response.status_code == 200:
-            data = response.json()
-            return data['choices'][0]['message']['content']
+            return response.text
         else:
-            print(f"--> OPENROUTER ERROR: {response.status_code} - {response.text}")
+            print(f"--> POLLINATIONS ERROR: {response.status_code} - {response.text}")
             return None
     except Exception as e:
-        print(f"--> OPENROUTER EXCEPTION: {e}")
+        print(f"--> POLLINATIONS EXCEPTION: {e}")
         return None
 
 def process_message(sender_id, msg_text):
@@ -66,8 +59,8 @@ def process_message(sender_id, msg_text):
     
     full_prompt = f"История диалога:\n{history}\nКлиент: {msg_text}\nМенеджер:"
 
-    bot_reply = call_openrouter(full_prompt)
-    print(f"--> OPENROUTER REPLIED: {bot_reply}")
+    bot_reply = call_pollinations(full_prompt)
+    print(f"--> POLLINATIONS REPLIED: {bot_reply}")
 
     if not bot_reply:
         bot_reply = "Извините, у меня проблем со связью. Повторите пожалуйста."
@@ -153,7 +146,7 @@ threading.Thread(target=check_messages, daemon=True).start()
 
 @app.route('/')
 def home():
-    return "Bot is running (OpenRouter mode)"
+    return "Bot is running (Pollinations mode)"
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
